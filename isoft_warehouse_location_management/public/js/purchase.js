@@ -64,20 +64,21 @@ function ip_purchase_query(get_ctx) {
 	};
 }
 
-// "Suggest locations": the other end of the building from the picking sheet.
+// The put-away sheet: the picking sheet's opposite number, for goods coming in.
 //
-// A lorry has arrived and somebody has to say where each line goes. The app has always
-// held that putting away is decided at the shelf by whoever is holding the goods, so
-// this suggests and never decides: every line can be changed, nothing is written until
-// Apply, and the document still has to be saved afterwards. Only on a saved draft —
-// once it is submitted the goods have landed and moving them is the board's job.
+// A lorry has arrived and somebody has to carry the boxes to the right racks. The app
+// has always held that putting away is decided at the shelf by whoever is holding the
+// goods, so this suggests and never decides — and it writes nothing at all, on the
+// document or anywhere else. It is a page to print and carry: what arrived, how much,
+// and which shelf it belongs on. Where it actually ended up is recorded afterwards, on
+// the receipt's own location column or on the board.
 function ip_mount_putaway(frm) {
 	if (frm.is_new() || frm.doc.docstatus !== 0) return;
 	const NS = 'isoft_warehouse_location_management.isoft_location_manager.putaway_plan.';
 	frappe.call({ method: NS + 'available', args: { doctype: frm.doc.doctype, name: frm.doc.name } })
 		.then((r) => {
 			if (!r || !r.message || !r.message.available) return;
-			frm.add_custom_button(__('Suggest locations'), () => ip_putaway_dialog(frm, NS));
+			frm.add_custom_button(__('Put-away sheet'), () => ip_putaway_dialog(frm, NS));
 		});
 }
 
@@ -93,46 +94,46 @@ function ip_putaway_dialog(frm, NS) {
 			}
 			const many_wh = (data.warehouses || []).length > 1;
 			const d = new frappe.ui.Dialog({
-				title: __('Where to put these away'),
+				title: __('Put-away sheet'),
 				size: 'large',
 				fields: [{ fieldtype: 'HTML', fieldname: 'body' }],
-				primary_action_label: __('Apply to the lines'),
+				primary_action_label: __('Print'),
 				primary_action: () => {
-					let filled = 0;
+					const choices = {};
 					d.$wrapper.find('.ip-pa-row').each(function () {
 						const $tr = $(this);
-						const child = String($tr.attr('data-row'));
-						const value = $tr.find('.ip-pa-pick').val() || '';
-						const row = (frm.doc.items || []).find((x) => x.name === child);
-						if (!row) return;
-                        if ((row.custom_to_location || '') === value) return;
-						frappe.model.set_value(row.doctype, row.name, 'custom_to_location', value || null);
-						filled += 1;
+						choices[String($tr.attr('data-row'))] = $tr.find('.ip-pa-find').attr('data-value') || '';
 					});
-					d.hide();
-					frm.refresh_field('items');
-					frappe.show_alert({
-						message: filled
-							? __('{0} line(s) filled in — save the receipt to keep it', [filled])
-							: __('Nothing changed'),
-						indicator: filled ? 'green' : 'blue',
-					}, 6);
+					frappe.call({
+						method: NS + 'sheet',
+						args: { doctype: frm.doc.doctype, name: frm.doc.name, choices: JSON.stringify(choices) },
+						freeze: true,
+					}).then((res) => {
+						const html = res && res.message && res.message.html;
+						if (!html) return;
+						d.hide();
+						ip_print_html(html);
+					});
 				},
 			});
 
-			const option = (sh, row) => {
+			// What each shelf is called in the list, and why it is worth choosing.
+			const label_of = (row, loc) => {
+				if (!loc) return __('Leave it unassigned');
+				const sh = (data.shelves[row.warehouse] || []).find((x) => x.location === loc);
+				return sh ? sh.label : loc;
+			};
+			const hint_of = (row, sh) => {
 				const held = (row.held || {})[sh.location];
-				const bits = [sh.label];
-				if (held) bits.push(__('holds {0}', [format_number(held)]));
-				else if (sh.receiving) bits.push(__('receiving bay'));
-				return `<option value="${esc(sh.location)}"${
-					sh.location === (row.suggestion || '') ? ' selected' : ''}>${esc(bits.join(' · '))}</option>`;
+				if (held) return __('holds {0}', [format_number(held)]);
+				if (sh.receiving) return __('receiving bay');
+				return sh.code && sh.code !== sh.label ? sh.code : '';
 			};
 
 			d.get_field('body').$wrapper.html(`
 				<div class="ip-pa-note">${esc(__(
-					'Each line is suggested the shelf that already keeps that item. Change any of them; '
-					+ 'nothing is written until you apply, and nothing moves until the document is submitted.'))}</div>
+					'Each line is suggested the shelf that already keeps that item. Change any of them, '
+					+ 'then print the sheet to carry to the racks — nothing here is written to the document.'))}</div>
 				<div class="ip-pa-wrap">
 				<table class="ip-table ip-pa-table"><thead><tr>
 					<th>${esc(__('Item'))}</th>
@@ -141,7 +142,7 @@ function ip_putaway_dialog(frm, NS) {
 					<th>${esc(__('Put away in'))}</th>
 				</tr></thead><tbody>
 				${rows.map((row) => `
-					<tr class="ip-pa-row" data-row="${esc(row.name)}">
+					<tr class="ip-pa-row" data-row="${esc(row.name)}" data-wh="${esc(row.warehouse)}">
 						<td>
 							<div class="ip-ti-code">${esc(row.item_code)}</div>
 							<div class="ip-ti-name">${esc(row.item_name || '')}</div>
@@ -150,20 +151,152 @@ function ip_putaway_dialog(frm, NS) {
 							<span class="ip-pa-uom">${esc(row.uom || '')}</span></td>
 						${many_wh ? `<td class="ip-muted">${esc(row.warehouse)}</td>` : ''}
 						<td>
-							<span class="ip-sel"><select class="ip-input ip-pa-pick">
-								<option value="">${esc(__('Leave it unassigned'))}</option>
-								${(data.shelves[row.warehouse] || []).map((sh) => option(sh, row)).join('')}
-							</select><i class="fa fa-angle-down"></i></span>
+							<div class="ip-search ip-pa-box"><i class="fa fa-map-marker"></i>
+								<input class="ip-input ip-pa-find" autocomplete="off"
+									data-value="${esc(row.suggestion || '')}"
+									placeholder="${esc(__('Search a shelf…'))}"
+									value="${esc(label_of(row, row.suggestion))}"></div>
 							<div class="ip-pa-why">${esc(row.reason || '')}</div>
 						</td>
 					</tr>`).join('')}
 				</tbody></table></div>`);
 
-			// changing a line by hand means the reason no longer describes it
-			d.$wrapper.on('change', '.ip-pa-pick', (e) => {
-				$(e.currentTarget).closest('.ip-pa-row').find('.ip-pa-why')
-					.text(e.target.value ? __('chosen by you') : __('left unassigned'));
+			// A warehouse can have a hundred shelves, so the choice is searched rather
+			// than scrolled. One list for the whole table, parked on the dialog and
+			// placed under whichever box has the cursor: a list inside the rows would be
+			// clipped by the scroller they sit in.
+			const $pop = $('<div class="ip-pa-pop" hidden></div>').appendTo(d.$wrapper);
+			let $open = null;
+
+			// Half-typed text that was never chosen is not a choice, so the box goes back
+			// to naming what it actually holds. It is restored by box, not by whichever
+			// one the list happens to belong to now — leaving one for the next one would
+			// otherwise strand the words in the first.
+			const restore = ($input) => {
+				const $row = $input.closest('.ip-pa-row');
+				$input.val(label_of(rows.find((x) => x.name === $row.attr('data-row')),
+					$input.attr('data-value') || ''));
+			};
+			const shut = () => {
+				$pop.prop('hidden', true).empty();
+				$open = null;
+			};
+
+			const paint = ($input, term) => {
+				// moving to another box is leaving this one: whatever was half-typed in it
+				// was never a choice, so it goes back to naming what it holds
+				if ($open && $open[0] !== $input[0]) restore($open);
+				const $row = $input.closest('.ip-pa-row');
+				const row = rows.find((x) => x.name === $row.attr('data-row'));
+				const q = (term || '').trim().toLowerCase();
+				const match = (sh) => !q
+					|| (sh.label || '').toLowerCase().indexOf(q) !== -1
+					|| (sh.code || '').toLowerCase().indexOf(q) !== -1
+					|| (sh.location || '').toLowerCase().indexOf(q) !== -1;
+				const shelves = (data.shelves[row.warehouse] || []).filter(match);
+				const chosen = $input.attr('data-value') || '';
+				const loose = !q || __('Leave it unassigned').toLowerCase().indexOf(q) !== -1;
+				$pop.html(`
+					${loose ? `<button type="button" class="ip-pa-opt${chosen ? '' : ' on'}" data-loc="">
+						<span>${esc(__('Leave it unassigned'))}</span></button>` : ''}
+					${shelves.map((sh) => `
+						<button type="button" class="ip-pa-opt${sh.location === chosen ? ' on' : ''}"
+							data-loc="${esc(sh.location)}">
+							<span>${esc(sh.label)}</span>
+							<small>${esc(hint_of(row, sh))}</small></button>`).join('')}
+					${!shelves.length && !loose
+						? `<div class="ip-pa-none">${esc(__('No shelf here matches that.'))}</div>` : ''}`);
+				const r = $input[0].getBoundingClientRect();
+				const below = window.innerHeight - r.bottom;
+				$pop.prop('hidden', false).css({
+					left: Math.round(r.left) + 'px',
+					width: Math.round(r.width) + 'px',
+					top: below > 220 ? Math.round(r.bottom + 4) + 'px' : '',
+					bottom: below > 220 ? '' : Math.round(window.innerHeight - r.top + 4) + 'px',
+				});
+				$open = $input;
+			};
+
+			// bound on the boxes themselves: focus does not bubble, and a delegated
+			// handler for it is the kind of thing that works until the day it does not
+			const $finds = d.$wrapper.find('.ip-pa-find');
+			// click as well as focus: the dialog focuses the first box as it opens, and a
+			// click on an already-focused box fires no focus event at all
+			// Coming to the box shows everything it could be, not the one word already in
+			// it: the text is the name of the current choice, and filtering by it would
+			// offer that choice alone. Selecting it means the first keystroke replaces it.
+			$finds.on('focus click', (e) => {
+				e.currentTarget.select();
+				paint($(e.currentTarget), '');
 			});
+			$finds.on('input', (e) => paint($(e.currentTarget), e.target.value));
+			$finds.on('keydown', (e) => {
+				if (e.key === 'Escape') { restore($(e.currentTarget)); shut(); return; }
+				if (e.key !== 'Enter') return;
+				e.preventDefault();
+				const $first = $pop.find('.ip-pa-opt').first();
+				if ($first.length) $first.trigger('mousedown');
+			});
+			// mousedown, not click: blur would close the list before the click landed
+			$pop.on('mousedown', '.ip-pa-opt', (e) => {
+				e.preventDefault();
+				const loc = String($(e.currentTarget).attr('data-loc') || '');
+				const $input = $open;
+				if (!$input) return;
+				const $row = $input.closest('.ip-pa-row');
+				const row = rows.find((x) => x.name === $row.attr('data-row'));
+				$input.attr('data-value', loc).val(label_of(row, loc));
+				$row.find('.ip-pa-why').text(loc ? __('chosen by you') : __('left unassigned'));
+				shut();
+				$input.focus();
+				$pop.prop('hidden', true);
+			});
+			// A pointer landing anywhere else is what closes it. Not blur: a focus event
+			// is a promise about where the cursor went, and inside a modal with its own
+			// focus handling it is a promise that does not always arrive — this is the
+			// same gesture seen directly, and it cannot be missed.
+			$(document).on('mousedown.ippa', (e) => {
+				if (!$open) return;
+				if ($(e.target).closest('.ip-pa-pop').length) return;
+				if ($open[0] === e.target) return;
+				restore($open);
+				shut();
+			});
+			// the rows scroll under a list that does not, so it goes rather than lying
+			d.$wrapper.find('.ip-pa-wrap').on('scroll', () => { if ($open) { restore($open); shut(); } });
+			d.onhide = () => {
+				if ($open) restore($open);
+				shut();
+				$(document).off('mousedown.ippa');
+			};
+
 			d.show();
 		});
+}
+
+// Printing without a popup: a window opened from a callback is the thing browsers block,
+// and a print that silently never happens is worse than no button. An iframe is part of
+// this page, so nothing can refuse it.
+function ip_print_html(html) {
+	const frame = document.createElement('iframe');
+	frame.setAttribute('aria-hidden', 'true');
+	frame.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0;visibility:hidden';
+	document.body.appendChild(frame);
+	const doc = frame.contentWindow.document;
+	doc.open();
+	doc.write(html);
+	doc.close();
+	const go = () => {
+		try {
+			frame.contentWindow.focus();
+			frame.contentWindow.print();
+		} catch (e) {
+			frappe.msgprint(__('The sheet could not be sent to the printer.'));
+		}
+		// long enough for the print dialog to have taken its copy of the page
+		setTimeout(() => frame.remove(), 60000);
+	};
+	// images (the logo) must be in before it prints, or the first page comes out blank
+	if (doc.readyState === 'complete') setTimeout(go, 150);
+	else frame.onload = () => setTimeout(go, 150);
 }

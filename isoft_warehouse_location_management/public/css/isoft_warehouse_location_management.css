@@ -1071,6 +1071,19 @@ body.ip-sb-collapsed .ip-scope{cursor:pointer}
 .ip-pa-table td{vertical-align:middle;padding:8px 8px}
 .ip-pa-num{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
 .ip-pa-uom{font-size:11px;color:var(--ip-muted);margin-left:3px}
-.ip-pa-table .ip-sel{display:block}
-.ip-pa-table .ip-pa-pick{width:100%;min-width:200px}
+.ip-pa-box{min-width:210px}
+.ip-pa-box .ip-input{width:100%;min-width:0}
+/* One list for the whole table, parked on the dialog: inside the rows it would be
+   clipped by the scroller they sit in. Fixed, so it follows the box it belongs to. */
+.ip-pa-pop{position:fixed;z-index:1060;max-height:260px;overflow:auto;padding:5px;
+  border-radius:9px;background:var(--ip-card);border:1px solid var(--ip-border-strong);
+  box-shadow:0 12px 34px rgba(15,23,42,.2)}
+.ip-pa-opt{display:flex;align-items:baseline;justify-content:space-between;gap:12px;width:100%;
+  padding:7px 10px;border:0;border-radius:6px;cursor:pointer;text-align:left;font-size:12.5px;
+  color:var(--ip-text);background:none}
+.ip-pa-opt:hover{background:var(--ip-subtle)}
+.ip-pa-opt.on{background:var(--ip-ok-bg);color:var(--ip-ok-text);font-weight:600}
+.ip-pa-opt small{font-size:11px;color:var(--ip-muted);white-space:nowrap}
+.ip-pa-opt.on small{color:var(--ip-ok-text)}
+.ip-pa-none{padding:9px 10px;font-size:12px;color:var(--ip-muted);font-style:italic}
 .ip-pa-why{font-size:11px;color:var(--ip-muted);margin-top:4px}
