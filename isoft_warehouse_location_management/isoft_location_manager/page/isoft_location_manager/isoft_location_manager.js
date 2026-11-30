@@ -510,11 +510,16 @@ isoft_warehouse_location_management.App = class {
 		this.$content.find('.ip-wh-search').on('input', (e) => {
 			this.whSearch = e.target.value;
 			clearTimeout(t);
-			t = setTimeout(() => { load(); this.search_unassigned(); }, 220);
+			t = setTimeout(load, 220);
 		});
 		// the dock lives alongside the board, not inside it — it survives searches and
-		// view switches, and it is the one place unassigned stock is shown
-		if (this.ctx.is_preparer || this.ctx.can_manage) this.render_unassigned_dock();
+		// view switches, and it is the one place unassigned stock is shown.
+		// Building the screen afresh starts it afresh: its own search is carried over a
+		// repaint of the board beneath it, not across a trip to another screen.
+		if (this.ctx.is_preparer || this.ctx.can_manage) {
+			this.dock = null;
+			this.render_unassigned_dock();
+		}
 
 		this.$content.find('.ip-new-location').on('click', () => this.create_locations_dialog());
 		// after the dock, whose handle takes room at the bottom
@@ -571,7 +576,7 @@ isoft_warehouse_location_management.App = class {
 			$wrap.scrollTop(top);
 		});
 		if (opts.dock && (this.ctx.is_preparer || this.ctx.can_manage)) {
-			// the dock reads the toolbar search itself, so nothing to carry over
+			// render_unassigned_dock carries this.dock.search over by itself
 			this.teardown_dock();
 			this.render_unassigned_dock();
 			this.fit_explorer();
@@ -2083,38 +2088,6 @@ isoft_warehouse_location_management.App = class {
 		});
 	}
 
-	// One search for the whole warehouse.
-	//
-	// The board shows what is on the shelves and the dock shows what is not, so finding
-	// an item meant typing it twice, in two boxes, the second of them inside a panel that
-	// is shut by default. The toolbar box now drives both, and the dock shows itself when
-	// it is holding some of what was asked for — shelves and loose stock on screen
-	// together, which is also the one arrangement in which a card can be dragged from the
-	// second onto the first.
-	//
-	// The dock keeps its own box all the same. The toolbar fills it, so it always shows
-	// what the panel is filtered by, and it stays editable: narrowing inside the loose
-	// stock is a different question from narrowing the board, and asking it should not
-	// empty the shelves you are looking at.
-	search_unassigned() {
-		const term = this.whSearch || '';
-		if (!this.dock || !this.$dock || !this._dock_load || this.dock.search === term) return;
-		this.dock.search = term;
-		this.$dock.find('.ip-dock-search').val(term);
-		if (this._dock_shut_for !== term) this._dock_shut_for = null;
-		return this._dock_load().then(() => {
-			if (!this.dock || this.dock.search !== term) return;
-			if (term && !this.dock.open && !this.$dock.hasClass('is-empty')
-				&& this._dock_shut_for !== term) {
-				this._dock_auto = true;
-				this._dock_set_open(true, true);
-			} else if (!term && this._dock_auto) {
-				this._dock_auto = false;
-				this._dock_set_open(false, true);
-			}
-		});
-	}
-
 	// ------------------------------------------------------------------
 	// The unassigned dock
 	// ------------------------------------------------------------------
@@ -2130,9 +2103,7 @@ isoft_warehouse_location_management.App = class {
 	render_unassigned_dock() {
 		$('.ip-dock').remove();
 		const esc = frappe.utils.escape_html;
-		// an open the search asked for is not remembered for next time, but it does
-		// survive the board repainting under it
-		const open = !!this._dock_auto || localStorage.getItem('ip_dock_open') === '1';
+		const open = localStorage.getItem('ip_dock_open') === '1';
 
 		// Deliberately no backdrop: the board behind the dock is where cards are dropped,
 		// so dimming it — let alone blocking it — would fight the whole point.
@@ -2158,7 +2129,7 @@ isoft_warehouse_location_management.App = class {
 							<div class="ip-search ip-dock-searchbox"><i class="fa fa-search"></i>
 								<input class="ip-input ip-dock-search" autocomplete="off"
 									placeholder="${esc(__('Search item or scan a barcode…'))}"
-									value="${esc(this.dock ? this.dock.search : (this.whSearch || ''))}"></div>
+									value="${esc((this.dock && this.dock.search) || '')}"></div>
 							<label class="ip-dock-size-wrap" title="${esc(__('How many to load at a time'))}">
 								${esc(__('Show'))}
 								<span class="ip-sel"><select class="ip-input ip-dock-size">
@@ -2190,7 +2161,8 @@ isoft_warehouse_location_management.App = class {
 		const key = (it) => (it.warehouse || '') + '\u0000' + (it.item_code || '');
 		const card_key = ($card) => key({ warehouse: $card.attr('data-wh'), item_code: $card.attr('data-item') });
 		this.dock = {
-			start: 0, search: this.whSearch || '', rows: [], open: open,
+			// the panel's own search, carried over when the board repaints under it
+			start: 0, search: (this.dock && this.dock.search) || '', rows: [], open: open,
 			picked: new Set(), size: this.dock_size(),
 		};
 
@@ -2231,15 +2203,9 @@ isoft_warehouse_location_management.App = class {
 			if (want && !this.dock.rows.length) load();
 			else sync_height();
 		};
-		// opening or closing it by hand settles it: an open the search made is given up
-		// as soon as the search is cleared, one the user made is not, and a panel shut
-		// while looking for something stays shut until the term changes.
 		const user_set_open = (want) => {
-			this._dock_auto = false;
-			this._dock_shut_for = (!want && this.dock.search) ? this.dock.search : null;
 			set_open(want);
-			// opened by hand, so the cursor belongs in here; an open the search asked for
-			// leaves it in the toolbar, which is where the typing is coming from
+			// opened by hand, so the cursor belongs in its own search box
 			if (want) setTimeout(() => $dock.find('.ip-dock-search').focus(), 260);
 		};
 
@@ -2436,9 +2402,6 @@ isoft_warehouse_location_management.App = class {
 
 		// the count is worth showing even while the panel is shut; rows come with it only
 		// when it is already open, so opening it never fetches twice
-		// the toolbar search drives this panel, so it needs a way in
-		this._dock_load = load;
-		this._dock_set_open = set_open;
 		load();
 	}
 
