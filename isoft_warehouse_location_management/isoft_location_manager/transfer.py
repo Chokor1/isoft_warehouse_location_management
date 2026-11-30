@@ -963,7 +963,7 @@ def _cover_sheet(wb, lines, figures):
 	return ws
 
 
-def _locations_report(warehouse=None, zone=None, search=None, hide_zero=1, locations=None):
+def _locations_report(warehouse=None, zone=None, search=None, hide_zero=1, locations=None, with_qty=1):
 	"""Everything both renderings need, gathered once.
 
 	`locations` narrows it to a chosen few — the selection on the board, or the single
@@ -983,6 +983,7 @@ def _locations_report(warehouse=None, zone=None, search=None, hide_zero=1, locat
 	search = (search or "").strip()
 	zone = (zone or "").strip()
 	hide_zero = cint(hide_zero)
+	with_qty = cint(with_qty)
 	chosen = frappe.parse_json(locations) if isinstance(locations, str) else locations
 	chosen = [c for c in (chosen or []) if c]
 
@@ -1092,23 +1093,30 @@ def _locations_report(warehouse=None, zone=None, search=None, hide_zero=1, locat
 	shelved = sum(r["qty"] for r in stock_rows)
 	units_loose = sum(r["qty"] for r in loose_rows)
 	total_units = shelved + units_loose
+	# the fourth value says whether a figure is a quantity: a sheet asked for without
+	# quantities is usually going to somebody who is about to count, and the figure they
+	# are meant to arrive at does not belong on it
 	figures = [
-		(_("Locations"), len(location_rows), INT_FORMAT),
-		(_("Locations holding stock"), len([r for r in location_rows if r["items"]]), INT_FORMAT),
-		(_("Empty locations"), len([r for r in location_rows if not r["items"]]), INT_FORMAT),
-		(_("Lines on shelves"), len(stock_rows), INT_FORMAT),
-		(_("Units on shelves"), shelved, QTY_FORMAT),
+		(_("Locations"), len(location_rows), INT_FORMAT, 0),
+		(_("Locations holding stock"), len([r for r in location_rows if r["items"]]), INT_FORMAT, 0),
+		(_("Empty locations"), len([r for r in location_rows if not r["items"]]), INT_FORMAT, 0),
+		(_("Lines on shelves"), len(stock_rows), INT_FORMAT, 0),
+		(_("Units on shelves"), shelved, QTY_FORMAT, 1),
 	]
 	if not chosen:
 		figures += [
-			(_("Items not put away"), len(loose_rows), INT_FORMAT),
-			(_("Units not put away"), units_loose, QTY_FORMAT),
-			(_("Put away"), (shelved / total_units) if total_units else 0, "0.0%"),
+			(_("Items not put away"), len(loose_rows), INT_FORMAT, 0),
+			(_("Units not put away"), units_loose, QTY_FORMAT, 1),
+			(_("Put away"), (shelved / total_units) if total_units else 0, "0.0%", 1),
 		]
+	if not with_qty:
+		asked.append((_("Quantities"), _("Left out")))
+	figures = [(label, value, fmt) for label, value, fmt, is_qty in figures if with_qty or not is_qty]
 
 	return {
 		"asked": asked,
 		"figures": figures,
+		"with_qty": with_qty,
 		"stock_rows": stock_rows,
 		"location_rows": location_rows,
 		"loose_rows": loose_rows,
@@ -1129,7 +1137,7 @@ STOCK_COLUMNS = (
 	{"label": "Zone", "key": "zone", "width": 20},
 	{"label": "Location", "key": "code", "width": 16},
 	{"label": "Location name", "key": "name", "width": 26},
-	{"label": "Qty", "key": "qty", "width": 12, "fmt": QTY_FORMAT},
+	{"label": "Qty", "key": "qty", "width": 12, "fmt": QTY_FORMAT, "is_qty": 1},
 	{"label": "UOM", "key": "uom", "width": 9},
 )
 
@@ -1139,7 +1147,7 @@ LOCATION_COLUMNS = (
 	{"label": "Location name", "key": "name", "width": 26},
 	{"label": "Warehouse", "key": "warehouse", "width": 26},
 	{"label": "Items", "key": "items", "width": 10, "fmt": INT_FORMAT},
-	{"label": "Units", "key": "qty", "width": 14, "fmt": QTY_FORMAT},
+	{"label": "Units", "key": "qty", "width": 14, "fmt": QTY_FORMAT, "is_qty": 1},
 )
 
 LOOSE_COLUMNS = (
@@ -1147,28 +1155,35 @@ LOOSE_COLUMNS = (
 	{"label": "Item", "key": "item_code", "width": 20},
 	{"label": "Item name", "key": "item_name", "width": 38},
 	{"label": "Barcode", "key": "barcode", "width": 18},
-	{"label": "Qty", "key": "qty", "width": 12, "fmt": QTY_FORMAT},
+	{"label": "Qty", "key": "qty", "width": 12, "fmt": QTY_FORMAT, "is_qty": 1},
 	{"label": "UOM", "key": "uom", "width": 9},
 )
 
 
-def _cols(spec):
-	"""The column spec with its labels translated at call time."""
-	return [dict(c, label=_(c["label"])) for c in spec]
+def _cols(spec, with_qty=1):
+	"""The column spec, translated at call time, less the quantities if they are not wanted."""
+	return [
+		dict(c, label=_(c["label"]))
+		for c in spec
+		if cint(with_qty) or not c.get("is_qty")
+	]
 
 
 def _locations_workbook(data):
 	from openpyxl import Workbook
 
+	q = data.get("with_qty", 1)
+	# with no number on the sheet there is nothing for a total row to total
+	total = _("Total") if q else None
 	wb = Workbook()
 	_cover_sheet(wb, data["asked"], data["figures"])
-	_report_sheet(wb, _("Stock by location"), data["subtitle"], _cols(STOCK_COLUMNS),
-		data["stock_rows"], tab_color="FF0F766E", total_label=_("Total"))
-	_report_sheet(wb, _("Locations"), data["subtitle"], _cols(LOCATION_COLUMNS),
+	_report_sheet(wb, _("Stock by location"), data["subtitle"], _cols(STOCK_COLUMNS, q),
+		data["stock_rows"], tab_color="FF0F766E", total_label=total)
+	_report_sheet(wb, _("Locations"), data["subtitle"], _cols(LOCATION_COLUMNS, q),
 		data["location_rows"], tab_color="FF0EA5E9", total_label=_("Total"))
 	if not data["by_location"]:
-		_report_sheet(wb, _("Not put away"), data["subtitle"], _cols(LOOSE_COLUMNS),
-			data["loose_rows"], tab_color="FFB45309", total_label=_("Total"))
+		_report_sheet(wb, _("Not put away"), data["subtitle"], _cols(LOOSE_COLUMNS, q),
+			data["loose_rows"], tab_color="FFB45309", total_label=total)
 	return wb
 
 
@@ -1226,10 +1241,11 @@ def _locations_html(data):
 		)
 		for label, value, fmt in data["figures"]
 	)
-	tables = _pdf_table(_("Stock by location"), _cols(STOCK_COLUMNS), data["stock_rows"])
-	tables += _pdf_table(_("Locations"), _cols(LOCATION_COLUMNS), data["location_rows"])
+	q = data.get("with_qty", 1)
+	tables = _pdf_table(_("Stock by location"), _cols(STOCK_COLUMNS, q), data["stock_rows"])
+	tables += _pdf_table(_("Locations"), _cols(LOCATION_COLUMNS, q), data["location_rows"])
 	if not data["by_location"]:
-		tables += _pdf_table(_("Not put away"), _cols(LOOSE_COLUMNS), data["loose_rows"])
+		tables += _pdf_table(_("Not put away"), _cols(LOOSE_COLUMNS, q), data["loose_rows"])
 
 	html = """<!doctype html><html><head><meta charset="utf-8"><style>
 		@page {{ margin: 12mm 10mm; }}
@@ -1271,7 +1287,8 @@ def _locations_pdf(data):
 
 
 @frappe.whitelist()
-def download_locations(warehouse=None, zone=None, search=None, hide_zero=1, locations=None, fmt="xlsx"):
+def download_locations(warehouse=None, zone=None, search=None, hide_zero=1, locations=None,
+		fmt="xlsx", with_qty=1):
 	"""The Locations screen as it is on screen right now, as a workbook or a PDF.
 
 	`hide_zero` drops the lines a location holds nothing of. The board keeps showing
@@ -1279,7 +1296,7 @@ def download_locations(warehouse=None, zone=None, search=None, hide_zero=1, loca
 	seeing the zero is how you know — but in a workbook they are rows to scroll past,
 	so they are left out unless they are asked for.
 	"""
-	data = _locations_report(warehouse, zone, search, hide_zero, locations)
+	data = _locations_report(warehouse, zone, search, hide_zero, locations, with_qty)
 	stamp = frappe.utils.nowdate()
 	if (fmt or "xlsx").lower() == "pdf":
 		frappe.local.response.filename = "ilm-locations-%s.pdf" % stamp

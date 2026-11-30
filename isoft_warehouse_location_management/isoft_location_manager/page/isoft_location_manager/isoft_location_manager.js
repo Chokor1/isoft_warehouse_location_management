@@ -1371,6 +1371,10 @@ isoft_warehouse_location_management.App = class {
 						<div><label>${esc(__('Holding'))}</label>
 							<div class="ip-loc-total">${format_number(contents.total_qty)}</div></div>
 						<div class="ip-loc-headtools">
+							<label class="ip-toggle ip-loc-qtytog" title="${esc(
+								__('Leave the quantities off, for a sheet somebody is about to count from'))}">
+								<input type="checkbox" class="ip-loc-withqty" checked>
+								${esc(__('Qty'))}</label>
 							<span class="ip-sel"><select class="ip-input ip-loc-fmt">
 								<option value="xlsx">${esc(__('Excel'))}</option>
 								<option value="pdf">${esc(__('PDF'))}</option>
@@ -1446,6 +1450,7 @@ isoft_warehouse_location_management.App = class {
 					locations: JSON.stringify([name]),
 					hide_zero: 0,
 					fmt: fmt,
+					with_qty: $body.find('.ip-loc-withqty').is(':checked') ? 1 : 0,
 				}, fmt === 'pdf' ? __('Building the PDF…') : __('Building the workbook…'));
 			});
 
