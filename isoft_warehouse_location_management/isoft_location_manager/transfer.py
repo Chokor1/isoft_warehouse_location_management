@@ -1460,6 +1460,32 @@ def _inventory_report(inventory):
 
 
 @frappe.whitelist()
+def inventory_differences(inventory):
+	"""The same answer the workbook gives, as data for the screen to show first.
+
+	A file you have to open to find out whether it was worth opening is a poor way to
+	ask a question. This is the question answered on screen; the workbook is then for
+	keeping, sending or working in.
+	"""
+	d = _inventory_report(inventory)
+	return {
+		"head": d["head"],
+		"rows": d["rows"],
+		"differences": len(d["differences"]),
+		"figures": [{"label": l, "value": v, "fmt": f} for l, v, f in d["figures"]],
+		"columns": [
+			{
+				"label": c["label"], "key": c["key"],
+				"num": 1 if c.get("fmt") else 0,
+				# a count of locations is a count, not a quantity: no decimals on it
+				"whole": 1 if c.get("fmt") == INT_FORMAT else 0,
+			}
+			for c in _cols(INVENTORY_COLUMNS)
+		],
+	}
+
+
+@frappe.whitelist()
 def download_inventory(inventory, fmt="xlsx"):
 	"""What the stocktake found, warehouse-wide: counted against the ERP stock."""
 	data = _inventory_report(inventory)

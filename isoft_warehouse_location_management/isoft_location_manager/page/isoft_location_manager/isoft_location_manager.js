@@ -3093,6 +3093,107 @@ isoft_warehouse_location_management.App = class {
 		});
 	}
 
+	// What the stocktake found, on screen before it is a file.
+	//
+	// The question a stocktake is run to answer: for each item, what the shelves said,
+	// what was counted, and how that sits against the stock the ERP holds. Shown first,
+	// because a file you have to open to find out whether it was worth opening is a poor
+	// way to ask a question — the workbook is then for keeping, sending or working in.
+	inventory_differences(inventory) {
+		const esc = frappe.utils.escape_html;
+		const NS = 'isoft_warehouse_location_management.isoft_location_manager.transfer.';
+		frappe.call({ method: NS + 'inventory_differences', args: { inventory: inventory }, freeze: true })
+			.then((r) => {
+				const data = (r && r.message) || {};
+				const rows = data.rows || [];
+				const cols = data.columns || [];
+				if (!rows.length) {
+					frappe.msgprint(__('Nothing has been counted in this stocktake yet.'));
+					return;
+				}
+				// a stocktake with differences opens on them; one without opens on itself
+				let only = cint(data.differences) > 0;
+				let term = '';
+
+				const d = new frappe.ui.Dialog({
+					title: __('What the count found'),
+					size: 'extra-large',
+					fields: [{ fieldtype: 'HTML', fieldname: 'body' }],
+					primary_action_label: __('Export'),
+					primary_action: () => {
+						const fmt = d.$wrapper.find('.ip-dif-fmt').val() || 'xlsx';
+						this.download_file('download_inventory', { inventory: inventory, fmt: fmt },
+							fmt === 'pdf' ? __('Building the PDF…') : __('Building the workbook…'));
+					},
+				});
+				const $body = d.get_field('body').$wrapper;
+
+				const shown = () => rows.filter((row) => {
+					if (only && Math.abs(flt(row.difference)) < 0.000001) return false;
+					if (!term) return true;
+					const hay = (row.item_code + ' ' + (row.item_name || '')).toLowerCase();
+					return hay.indexOf(term) !== -1;
+				});
+
+				const cell = (row, c) => (c.num
+					? `<td class="ip-dif-num${c.key === 'difference' && flt(row[c.key])
+						? (flt(row[c.key]) < 0 ? ' is-short' : ' is-over') : ''}${
+						c.key === 'unexplained' && Math.abs(flt(row[c.key])) > 0.000001 ? ' is-odd' : ''}">${
+						c.whole ? cint(row[c.key]) : format_number(row[c.key])}</td>`
+					: `<td>${esc(row[c.key] || '')}</td>`);
+
+				const paint = () => {
+					const list = shown();
+					$body.find('.ip-dif-rows').html(list.length
+						? list.map((row) => `<tr>${cols.map((c) => cell(row, c)).join('')}</tr>`).join('')
+						: `<tr><td colspan="${cols.length}" class="ip-dif-none">${esc(term
+							? __('No item here matches that.')
+							: __('Every item counted agrees with what the shelf said.'))}</td></tr>`);
+					$body.find('.ip-dif-count').text(__('{0} of {1} items', [list.length, rows.length]));
+				};
+
+				$body.html(`
+					<div class="ip-difform">
+						<div class="ip-dif-facts">
+							${(data.figures || []).map((f) => `<div><span>${esc(f.label)}</span><b>${
+								f.fmt === '#,##0' ? cint(f.value)
+									: (f.fmt === '0.0%' ? (flt(f.value) * 100).toFixed(1) + '%'
+										: format_number(f.value))}</b></div>`).join('')}
+						</div>
+						<div class="ip-dif-tools">
+							<label class="ip-toggle"><input type="checkbox" class="ip-dif-only"${
+								only ? ' checked' : ''}> ${esc(__('Only the differences'))}</label>
+							<div class="ip-search ip-dif-searchbox"><i class="fa fa-search"></i>
+								<input class="ip-input ip-dif-find" autocomplete="off"
+									placeholder="${esc(__('Find an item…'))}"></div>
+							<span class="ip-dif-count ip-muted"></span>
+							<span class="ip-sel ip-dif-fmtwrap"><select class="ip-input ip-dif-fmt">
+								<option value="xlsx">${esc(__('Excel'))}</option>
+								<option value="pdf">${esc(__('PDF'))}</option>
+							</select><i class="fa fa-angle-down"></i></span>
+						</div>
+						<div class="ip-dif-scroll">
+							<table class="ip-table ip-dif-table">
+								<thead><tr>${cols.map((c) => `<th${c.num ? ' class="ip-dif-num"' : ''}>${
+									esc(c.label)}</th>`).join('')}</tr></thead>
+								<tbody class="ip-dif-rows"></tbody>
+							</table>
+						</div>
+						<div class="ip-dif-note">${esc(__(
+							'ERP stock = counted + on shelves not counted + not put away + unexplained. '
+							+ 'The last one should be nothing: anything there moved while the counting was going on.'))}</div>
+					</div>`);
+
+				$body.find('.ip-dif-only').on('change', (e) => { only = e.target.checked; paint(); });
+				$body.find('.ip-dif-find').on('input', (e) => {
+					term = (e.target.value || '').trim().toLowerCase();
+					paint();
+				});
+				paint();
+				d.show();
+			});
+	}
+
 	inventory_bar(done, busy, total, big) {
 		const pct = (n) => (total ? Math.round((n / total) * 1000) / 10 : 0);
 		return `<div class="ip-ws-bar${big ? ' is-big' : ''}" role="img"
@@ -3216,11 +3317,7 @@ isoft_warehouse_location_management.App = class {
 				<div class="ip-inv-actions">
 					${s.can_manage && open ? `<button class="ip-btn ip-btn-primary ip-ws-complete"><i class="fa fa-flag-checkered"></i>${esc(__('Complete inventory'))}</button>` : ''}
 					${s.can_manage && !open ? `<button class="ip-btn ip-btn-light ip-ws-reopen"><i class="fa fa-undo"></i>${esc(__('Reopen'))}</button>` : ''}
-					${cint(s.counts) ? `<span class="ip-sel"><select class="ip-input ip-ws-dfmt">
-							<option value="xlsx">${esc(__('Excel'))}</option>
-							<option value="pdf">${esc(__('PDF'))}</option>
-						</select><i class="fa fa-angle-down"></i></span>
-						<button class="ip-btn ip-btn-light ip-ws-diff" title="${esc(
+					${cint(s.counts) ? `<button class="ip-btn ip-btn-light ip-ws-diff" title="${esc(
 							__('What the count found, item by item, against the stock the ERP holds'))}"><i
 							class="fa fa-balance-scale"></i>${esc(__('Differences'))}</button>` : ''}
 				</div>
@@ -3334,15 +3431,7 @@ isoft_warehouse_location_management.App = class {
 				});
 			});
 		});
-		// The question a stocktake is run to answer, once the counting is done: for each
-		// item, what the shelves said, what was found, and how the two sit against the
-		// stock the ERP holds. Offered as soon as anything has been counted — the sheet
-		// says how far the stocktake got, so a partial one cannot be read as a whole one.
-		$c.find('.ip-ws-diff').on('click', () => {
-			const fmt = $c.find('.ip-ws-dfmt').val() || 'xlsx';
-			this.download_file('download_inventory', { inventory: h.name, fmt: fmt },
-				fmt === 'pdf' ? __('Building the PDF…') : __('Building the workbook…'));
-		});
+		$c.find('.ip-ws-diff').on('click', () => this.inventory_differences(h.name));
 		$c.find('.ip-ws-reopen').on('click', () => {
 			frappe.confirm(__('Reopen {0}? Its waiting locations can then be counted.', [h.name]), () => {
 				this.api('inventory_reopen', { name: h.name }).then((r) => {
