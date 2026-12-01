@@ -558,7 +558,10 @@ def get_ledger(warehouse=None, location=None, item_code=None, start=0, limit=50,
 	than from an offset, so the hundredth page costs what the first does. `start` is
 	still honoured when no position is given.
 	"""
-	_require_access()
+	# The movement records are kept to be audited, not worked from, so reading them is a
+	# System Manager's business — the same rule the doctype itself now carries. Leaving
+	# these open would have let through the API exactly what the doctype refuses.
+	_require_admin()
 	scope = _scope(warehouse)
 	cond, params = _wh_cond(scope, "m.warehouse")
 	start = cint(start)
@@ -652,7 +655,10 @@ def search_ledger_locations(txt="", warehouse=None, limit=20):
 	The ledger's location filter used to list every location up front; it asks for
 	a short page of matches instead.
 	"""
-	_require_access()
+	# The movement records are kept to be audited, not worked from, so reading them is a
+	# System Manager's business — the same rule the doctype itself now carries. Leaving
+	# these open would have let through the API exactly what the doctype refuses.
+	_require_admin()
 	scope = _scope(warehouse)
 	cond, params = _wh_cond(scope, "warehouse")
 	limit = min(max(cint(limit) or 20, 1), 50)
@@ -701,7 +707,10 @@ def _ledger_reference(row):
 @frappe.whitelist()
 def get_ledger_locations(warehouse=None):
 	"""Locations available to filter the ledger by, within the current scope."""
-	_require_access()
+	# The movement records are kept to be audited, not worked from, so reading them is a
+	# System Manager's business — the same rule the doctype itself now carries. Leaving
+	# these open would have let through the API exactly what the doctype refuses.
+	_require_admin()
 	scope = _scope(warehouse)
 	rows = frappe.get_all(
 		"Warehouse Location",
@@ -1391,6 +1400,9 @@ def create_movement(entry_type, warehouse, items, posting_date=None, remarks=Non
 			"items": clean,
 		}
 	)
+	# the movement is the app's own bookkeeping: the person on the screen is moving
+	# stock between shelves, not filing a document of this kind by hand
+	doc.flags.ignore_permissions = True
 	doc.insert(ignore_permissions=True)
 	doc.submit()
 	return doc.name
@@ -1843,7 +1855,10 @@ def get_available_serials(item_code, warehouse, search=None):
 
 @frappe.whitelist()
 def get_movements(warehouse=None, limit=60):
-	_require_access()
+	# The movement records are kept to be audited, not worked from, so reading them is a
+	# System Manager's business — the same rule the doctype itself now carries. Leaving
+	# these open would have let through the API exactly what the doctype refuses.
+	_require_admin()
 	scope = _scope(warehouse)
 	rows = frappe.get_all(
 		"Location Stock Movement",

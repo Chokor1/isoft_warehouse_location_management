@@ -34,7 +34,7 @@
   },
   {
    "default": "Stock In",
-   "description": "Stock In: add to a To Location. Stock Out: remove from a From Location. Transfer: move From \u2192 To.",
+   "description": "Stock In: add to a To Location. Stock Out: remove from a From Location. Transfer: move From → To.",
    "fieldname": "entry_type",
    "fieldtype": "Select",
    "in_list_view": 1,
@@ -125,7 +125,7 @@
  "index_web_pages_for_search": 0,
  "is_submittable": 1,
  "links": [],
- "modified": "2026-08-26 15:00:00.000000",
+ "modified": "2026-12-01 10:00:00.000000",
  "modified_by": "Administrator",
  "module": "Isoft Location Manager",
  "name": "Location Stock Movement",
@@ -140,19 +140,6 @@
    "read": 1,
    "report": 1,
    "role": "System Manager",
-   "share": 1,
-   "submit": 1,
-   "write": 1
-  },
-  {
-   "cancel": 1,
-   "create": 1,
-   "delete": 1,
-   "email": 1,
-   "print": 1,
-   "read": 1,
-   "report": 1,
-   "role": "Location Manager",
    "share": 1,
    "submit": 1,
    "write": 1

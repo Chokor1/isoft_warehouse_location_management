@@ -27,7 +27,6 @@ isoft_warehouse_location_management.THEMES = {
 isoft_warehouse_location_management.VIEW_ROUTES = {
 	dashboard: 'dashboard',
 	warehouse: 'locations',
-	ledger: 'ledger',
 	inventory: 'inventory',
 	transfer: 'import-export',
 	settings: 'settings',
@@ -187,8 +186,12 @@ isoft_warehouse_location_management.App = class {
 		const tabs = [
 			{ key: 'dashboard', label: 'Dashboard', icon: 'fa-tachometer', tone: 'ip-i-perf' },
 			{ key: 'warehouse', label: 'Locations', icon: 'fa-th-large', tone: 'ip-i-item' },
-			{ key: 'ledger', label: 'Ledger', icon: 'fa-list', tone: 'ip-i-stock' },
 		];
+		// The ledger is not here. Every movement it lists is a consequence of a document
+		// somebody already has in front of them, and the records are kept for auditing
+		// rather than for working from — so they live where auditing is done, in the
+		// Location Stock Movement list, which only a System Manager can open.
+
 		// counting posts stock corrections and importing creates locations: both are a
 		// manager's work, so an operator is not shown either
 		if (this.ctx.can_manage) {
@@ -299,7 +302,7 @@ isoft_warehouse_location_management.App = class {
 		this.$content.html('<div class="ip-loading"><div class="ip-spin"></div></div>');
 		if (view === 'dashboard') this.dashMode === 'check' ? this.render_check_panel() : this.render_dashboard();
 		else if (view === 'warehouse') this.render_warehouse();
-		else if (view === 'ledger') this.render_ledger();
+		// 'ledger' is no longer a screen here; an old bookmark lands on the dashboard
 		else if (view === 'inventory') this.render_inventory();
 		else if (view === 'transfer') this.render_transfer();
 		else if (view === 'settings') this.render_settings();
@@ -1288,7 +1291,7 @@ isoft_warehouse_location_management.App = class {
 					[info.declared_for])) + '</p>');
 			}
 			parts.push('<p class="ip-muted">' + esc(__(
-				'The ledger keeps every movement that named this location.')) + '</p>');
+				'Every movement that named this location is kept, whatever happens to the location itself.')) + '</p>');
 
 			frappe.confirm(parts.join(''), () => {
 				this.api('delete_location', { name: name }).then((r) => {
