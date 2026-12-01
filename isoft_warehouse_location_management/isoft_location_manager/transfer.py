@@ -18,6 +18,7 @@ from frappe import _
 from frappe.utils import cint, cstr, flt
 
 from isoft_warehouse_location_management.isoft_location_manager.api import (
+	natural_key,
 	sort_locations,
 	sort_zones,
 )
@@ -970,7 +971,6 @@ def _locations_report(warehouse=None, zone=None, search=None, hide_zero=1, locat
 	location whose form asked for it. Loose stock belongs to a warehouse rather than to
 	any location, so it is left out when the answer is about particular shelves.
 	"""
-	from isoft_warehouse_location_management.isoft_location_manager.api import natural_key
 	from isoft_warehouse_location_management.isoft_location_manager.page.isoft_location_manager.isoft_location_manager import (
 		_require_access,
 		_scope,
@@ -1226,8 +1226,12 @@ def _pdf_table(title, columns, rows):
 	).format(title=esc(title), head=head, body=body, foot=foot)
 
 
-def _locations_html(data):
-	"""The same report as a page to read rather than a sheet to work in."""
+def _report_page(title, data, tables):
+	"""A report as a page to read rather than a sheet to work in.
+
+	The filter block and the figures are what the cover sheet says, in a line: a page
+	that has been printed and carried still says what it is and when it was taken.
+	"""
 	esc = frappe.utils.escape_html
 	asked = "".join(
 		"<div><span>{0}</span><b>{1}</b></div>".format(esc(label), esc(value))
@@ -1241,12 +1245,6 @@ def _locations_html(data):
 		)
 		for label, value, fmt in data["figures"]
 	)
-	q = data.get("with_qty", 1)
-	tables = _pdf_table(_("Stock by location"), _cols(STOCK_COLUMNS, q), data["stock_rows"])
-	tables += _pdf_table(_("Locations"), _cols(LOCATION_COLUMNS, q), data["location_rows"])
-	if not data["by_location"]:
-		tables += _pdf_table(_("Not put away"), _cols(LOOSE_COLUMNS, q), data["loose_rows"])
-
 	html = """<!doctype html><html><head><meta charset="utf-8"><style>
 		@page {{ margin: 12mm 10mm; }}
 		body {{ font-family: -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
@@ -1273,11 +1271,20 @@ def _locations_html(data):
 		<div class="facts">{asked}{figures}</div>
 		{tables}
 	</body></html>""".format(
-		title=esc(_("Warehouse locations")), subtitle=esc(data["subtitle"]),
+		title=esc(title), subtitle=esc(data["subtitle"]),
 		asked=asked, figures=figures, tables=tables,
 	)
 
 	return html
+
+
+def _locations_html(data):
+	q = data.get("with_qty", 1)
+	tables = _pdf_table(_("Stock by location"), _cols(STOCK_COLUMNS, q), data["stock_rows"])
+	tables += _pdf_table(_("Locations"), _cols(LOCATION_COLUMNS, q), data["location_rows"])
+	if not data["by_location"]:
+		tables += _pdf_table(_("Not put away"), _cols(LOOSE_COLUMNS, q), data["loose_rows"])
+	return _report_page(_("Warehouse locations"), data, tables)
 
 
 def _locations_pdf(data):
@@ -1304,3 +1311,178 @@ def download_locations(warehouse=None, zone=None, search=None, hide_zero=1, loca
 		frappe.local.response.type = "pdf"
 		return
 	_respond(_locations_workbook(data), "ilm-locations-%s.xlsx" % stamp)
+
+
+# ======================================================================
+# what a stocktake found
+# ======================================================================
+# A warehouse inventory is a lot of small counts — one per shelf — and the question
+# afterwards is a single warehouse-wide one: for each item, what did the system think
+# was there, what was actually found, and by how much do they differ.
+#
+# More than two numbers are needed to answer that honestly. A count covers the shelves
+# it visited, and the warehouse is wider than those: the same item may sit on shelves
+# this stocktake has not reached, and some of it is not on a shelf at all. Set the
+# counted total straight against the ERP stock and every one of those reads as a
+# shortfall — a difference that is not a difference. So each of them is a column of its
+# own, and they add up:
+#
+#     ERP stock  =  counted  +  on shelves not counted  +  not put away  (+ unexplained)
+#
+# The last term is what is left when the other three are taken off. It should be zero;
+# anything else is stock that moved while the counting was going on, which is the one
+# number on the sheet worth chasing.
+
+INVENTORY_COLUMNS = (
+	{"label": "Item", "key": "item_code", "width": 22},
+	{"label": "Item name", "key": "item_name", "width": 38},
+	{"label": "UOM", "key": "uom", "width": 9},
+	{"label": "Locations", "key": "locations", "width": 11, "fmt": INT_FORMAT},
+	{"label": "On the shelves before", "key": "before", "width": 20, "fmt": QTY_FORMAT},
+	{"label": "Counted", "key": "counted", "width": 14, "fmt": QTY_FORMAT},
+	{"label": "Difference", "key": "difference", "width": 14, "fmt": QTY_FORMAT},
+	{"label": "On shelves not counted", "key": "elsewhere", "width": 22, "fmt": QTY_FORMAT},
+	{"label": "Not put away", "key": "loose", "width": 15, "fmt": QTY_FORMAT},
+	{"label": "ERP stock", "key": "erp", "width": 14, "fmt": QTY_FORMAT},
+	{"label": "Unexplained", "key": "unexplained", "width": 14, "fmt": QTY_FORMAT},
+)
+
+
+def _inventory_report(inventory):
+	from isoft_warehouse_location_management.isoft_location_manager.doctype.location_stock.location_stock import (
+		unassigned_qty,
+	)
+	from isoft_warehouse_location_management.isoft_location_manager.page.isoft_location_manager.isoft_location_manager import (
+		_inventory_in_scope,
+		_require_access,
+	)
+
+	_require_access()
+	_inventory_in_scope(inventory)
+	head = frappe.db.get_value(
+		"Warehouse Inventory", inventory,
+		["name", "warehouse", "company", "status", "started_on", "started_by",
+		 "completed_on", "completed_by", "locations_total", "locations_done"],
+		as_dict=True,
+	)
+	if not head:
+		frappe.throw(_("Inventory {0} does not exist.").format(inventory))
+
+	counts = frappe.get_all(
+		"Location Inventory",
+		filters={"inventory": inventory, "docstatus": 1},
+		fields=["name", "location", "location_code"],
+		limit_page_length=0,
+	)
+	visited = {c.location for c in counts}
+	lines = frappe.get_all(
+		"Location Inventory Item",
+		filters={"parent": ["in", [c.name for c in counts]]} if counts else {"parent": "__none__"},
+		fields=["parent", "item_code", "item_name", "stock_uom", "system_qty", "counted_qty",
+				"is_counted", "difference"],
+		limit_page_length=0,
+	) if counts else []
+
+	seen, skipped = {}, 0
+	for l in lines:
+		if not cint(l.is_counted):
+			# the counter walked past it: its stock was left exactly as it was
+			skipped += 1
+			continue
+		row = seen.setdefault(l.item_code, {
+			"item_code": l.item_code, "item_name": l.item_name, "uom": l.stock_uom,
+			"locations": 0, "before": 0.0, "counted": 0.0,
+		})
+		row["locations"] += 1
+		row["before"] += flt(l.system_qty)
+		row["counted"] += flt(l.counted_qty)
+
+	codes = list(seen)
+	bins = {
+		b.item_code: flt(b.actual_qty)
+		for b in frappe.get_all(
+			"Bin", filters={"warehouse": head.warehouse, "item_code": ["in", codes]},
+			fields=["item_code", "actual_qty"], limit_page_length=0,
+		)
+	} if codes else {}
+	# what the same items sit on elsewhere in this warehouse, on shelves this stocktake
+	# never reached — not a difference, just a part of the warehouse it has not seen
+	from isoft_warehouse_location_management.isoft_location_manager.doctype.location_stock.location_stock import (
+		location_balances,
+	)
+
+	held = location_balances(head.warehouse, codes) if codes else {}
+
+	rows = []
+	for code in sorted(seen, key=natural_key):
+		r = seen[code]
+		r["difference"] = r["counted"] - r["before"]
+		r["elsewhere"] = sum(
+			flt(q) for loc, q in (held.get(code) or {}).items() if loc not in visited
+		)
+		r["loose"] = flt(unassigned_qty(head.warehouse, code))
+		r["erp"] = bins.get(code, 0.0)
+		r["unexplained"] = r["erp"] - (r["counted"] + r["elsewhere"] + r["loose"])
+		rows.append(r)
+
+	differences = [r for r in rows if abs(r["difference"]) > 0.000001]
+	asked = [
+		(_("Inventory"), head.name),
+		(_("Warehouse"), head.warehouse),
+		(_("Status"), head.status),
+		(_("Started"), "%s · %s" % (frappe.utils.format_datetime(head.started_on), head.started_by or "")),
+	]
+	if head.completed_on:
+		asked.append((
+			_("Completed"),
+			"%s · %s" % (frappe.utils.format_datetime(head.completed_on), head.completed_by or ""),
+		))
+	asked += [
+		(_("Exported"), frappe.utils.format_datetime(frappe.utils.now())),
+		(_("By"), frappe.session.user),
+	]
+	figures = [
+		(_("Locations in the warehouse"), cint(head.locations_total), INT_FORMAT),
+		(_("Locations counted"), len(counts), INT_FORMAT),
+		(_("Items counted"), len(rows), INT_FORMAT),
+		(_("Items with a difference"), len(differences), INT_FORMAT),
+		(_("Lines walked past"), skipped, INT_FORMAT),
+		(_("Counted in all"), sum(r["counted"] for r in rows), QTY_FORMAT),
+		(_("On the shelves before"), sum(r["before"] for r in rows), QTY_FORMAT),
+		(_("Net difference"), sum(r["difference"] for r in rows), QTY_FORMAT),
+		(_("Unexplained in all"), sum(r["unexplained"] for r in rows), QTY_FORMAT),
+	]
+	return {
+		"head": head, "rows": rows, "differences": differences,
+		"asked": asked, "figures": figures,
+		"subtitle": " · ".join("%s: %s" % (a, b) for a, b in asked if b not in (None, "")),
+	}
+
+
+@frappe.whitelist()
+def download_inventory(inventory, fmt="xlsx"):
+	"""What the stocktake found, warehouse-wide: counted against the ERP stock."""
+	data = _inventory_report(inventory)
+	cols = _cols(INVENTORY_COLUMNS)
+	stamp = frappe.utils.nowdate()
+
+	if (fmt or "xlsx").lower() == "pdf":
+		tables = _pdf_table(_("Items with a difference"), cols, data["differences"])
+		tables += _pdf_table(_("Everything counted"), cols, data["rows"])
+		html = _report_page(_("Stocktake differences"), data, tables)
+		from frappe.utils.pdf import get_pdf
+
+		frappe.local.response.filename = "ilm-inventory-%s-%s.pdf" % (data["head"]["name"], stamp)
+		frappe.local.response.filecontent = get_pdf(html, {"orientation": "Landscape"})
+		frappe.local.response.type = "pdf"
+		return
+
+	from openpyxl import Workbook
+
+	wb = Workbook()
+	_cover_sheet(wb, data["asked"], data["figures"])
+	_report_sheet(wb, _("Differences"), data["subtitle"], cols, data["differences"],
+		tab_color="FFB45309", total_label=_("Total"))
+	_report_sheet(wb, _("Everything counted"), data["subtitle"], cols, data["rows"],
+		tab_color="FF0F766E", total_label=_("Total"))
+	_respond(wb, "ilm-inventory-%s-%s.xlsx" % (data["head"]["name"], stamp))

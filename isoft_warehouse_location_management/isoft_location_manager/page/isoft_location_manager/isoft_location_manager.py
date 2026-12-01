@@ -2782,6 +2782,10 @@ def inventory_session(name):
 			"remarks": doc.remarks,
 		},
 		"progress": {k: p[k] for k in ("total", "done", "in_progress", "waiting", "difference_lines")},
+		# What has actually been posted, which is not the same as `done`: that counts the
+		# locations still standing, and a count whose shelf has since been deleted is
+		# still a count this stocktake made and still belongs in its report.
+		"counts": frappe.db.count("Location Inventory", {"inventory": name, "docstatus": 1}),
 		"locations": p["locations"],
 		"can_manage": 1 if {"Location Manager", "System Manager"} & _roles() else 0,
 	}

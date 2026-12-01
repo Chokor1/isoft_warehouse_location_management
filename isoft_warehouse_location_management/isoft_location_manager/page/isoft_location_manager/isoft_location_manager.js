@@ -590,16 +590,20 @@ isoft_warehouse_location_management.App = class {
 	// because a file that quietly ignored the filters would be read as the whole
 	// warehouse and filed as such. The cover sheet repeats all three, since a spreadsheet
 	// that has been mailed on no longer remembers where it came from.
-	// One place that turns a set of arguments into a download, so the board's Export and
-	// the one inside a location ask for the same report in the same way.
-	download_locations(args, label) {
-		const q = Object.keys(args)
+	// One place that turns a set of arguments into a download, so every sheet this app
+	// offers is asked for the same way.
+	download_file(method, args, label) {
+		const q = Object.keys(args || {})
 			.filter((k) => args[k] !== '' && args[k] !== undefined && args[k] !== null)
 			.map((k) => encodeURIComponent(k) + '=' + encodeURIComponent(args[k]))
 			.join('&');
 		frappe.show_alert({ message: label || __('Building the file…'), indicator: 'blue' }, 3);
-		window.open('/api/method/isoft_warehouse_location_management.isoft_location_manager'
-			+ '.transfer.download_locations' + (q ? '?' + q : ''), '_blank');
+		window.open('/api/method/isoft_warehouse_location_management.isoft_location_manager.transfer.'
+			+ method + (q ? '?' + q : ''), '_blank');
+	}
+
+	download_locations(args, label) {
+		return this.download_file('download_locations', args, label);
 	}
 
 	export_locations() {
@@ -3212,6 +3216,13 @@ isoft_warehouse_location_management.App = class {
 				<div class="ip-inv-actions">
 					${s.can_manage && open ? `<button class="ip-btn ip-btn-primary ip-ws-complete"><i class="fa fa-flag-checkered"></i>${esc(__('Complete inventory'))}</button>` : ''}
 					${s.can_manage && !open ? `<button class="ip-btn ip-btn-light ip-ws-reopen"><i class="fa fa-undo"></i>${esc(__('Reopen'))}</button>` : ''}
+					${cint(s.counts) ? `<span class="ip-sel"><select class="ip-input ip-ws-dfmt">
+							<option value="xlsx">${esc(__('Excel'))}</option>
+							<option value="pdf">${esc(__('PDF'))}</option>
+						</select><i class="fa fa-angle-down"></i></span>
+						<button class="ip-btn ip-btn-light ip-ws-diff" title="${esc(
+							__('What the count found, item by item, against the stock the ERP holds'))}"><i
+							class="fa fa-balance-scale"></i>${esc(__('Differences'))}</button>` : ''}
 				</div>
 			</div>
 			<div class="ip-ws-progress">
@@ -3322,6 +3333,15 @@ isoft_warehouse_location_management.App = class {
 					this.paint_inventory_session();
 				});
 			});
+		});
+		// The question a stocktake is run to answer, once the counting is done: for each
+		// item, what the shelves said, what was found, and how the two sit against the
+		// stock the ERP holds. Offered as soon as anything has been counted — the sheet
+		// says how far the stocktake got, so a partial one cannot be read as a whole one.
+		$c.find('.ip-ws-diff').on('click', () => {
+			const fmt = $c.find('.ip-ws-dfmt').val() || 'xlsx';
+			this.download_file('download_inventory', { inventory: h.name, fmt: fmt },
+				fmt === 'pdf' ? __('Building the PDF…') : __('Building the workbook…'));
 		});
 		$c.find('.ip-ws-reopen').on('click', () => {
 			frappe.confirm(__('Reopen {0}? Its waiting locations can then be counted.', [h.name]), () => {
