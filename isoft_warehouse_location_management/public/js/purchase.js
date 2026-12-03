@@ -73,7 +73,11 @@ function ip_purchase_query(get_ctx) {
 // and which shelf it belongs on. Where it actually ended up is recorded afterwards, on
 // the receipt's own location column or on the board.
 function ip_mount_putaway(frm) {
-	if (frm.is_new() || frm.doc.docstatus !== 0) return;
+	// Draft or submitted, both have goods to carry to the racks — and submitted is when
+	// somebody usually is. The sheet writes nothing, so a filed document forbids it
+	// nothing. A cancelled one has nothing arriving, and an unsaved one has no name to
+	// ask about yet.
+	if (frm.is_new() || frm.doc.docstatus === 2) return;
 	const NS = 'isoft_warehouse_location_management.isoft_location_manager.putaway_plan.';
 	frappe.call({ method: NS + 'available', args: { doctype: frm.doc.doctype, name: frm.doc.name } })
 		.then((r) => {
